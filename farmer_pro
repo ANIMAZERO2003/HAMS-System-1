@@ -1,0 +1,247 @@
+-- ============================================================================
+-- Farmer Production Entry - SQL Database Tables
+-- For HAMS Agricultural Management System
+-- ============================================================================
+
+USE hams_agricultural_system;
+
+-- ============================================================================
+-- PRODUCT CATEGORIES (for organizing farmer products)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS product_categories (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    name VARCHAR(100) NOT NULL UNIQUE,
+    description TEXT,
+    parent_category_id INT NULL,
+    image_url VARCHAR(500),
+    is_active BOOLEAN DEFAULT TRUE,
+    sort_order INT DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (parent_category_id) REFERENCES product_categories(id),
+    INDEX idx_parent (parent_category_id),
+    INDEX idx_active (is_active),
+    INDEX idx_sort (sort_order)
+);
+
+-- Insert default product categories for farmer products
+INSERT INTO product_categories (id, name, description, sort_order) VALUES
+(1, 'Vegetables', 'Fresh vegetables from your farm', 1),
+(2, 'Fruits', 'Seasonal fruits', 2),
+(3, 'Rice & Grains', 'Rice and grain products', 3),
+(4, 'Spices', 'Local spices and condiments', 4),
+(5, 'Dairy & Eggs', 'Dairy products and eggs', 5),
+(6, 'Herbs & Leaves', 'Fresh herbs and leafy greens', 6),
+(7, 'Other', 'Other agricultural products', 99)
+ON DUPLICATE KEY UPDATE name = VALUES(name);
+
+-- ============================================================================
+-- FARMER PRODUCTS TABLE (Production Entry Fields)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS farmer_production (
+    id VARCHAR(36) PRIMARY KEY,
+    farmer_id VARCHAR(36) NOT NULL,
+    crop_id VARCHAR(36),
+    harvest_id VARCHAR(36) NULL,
+    category_id INT NOT NULL,
+    product_name VARCHAR(200) NOT NULL,
+    variety VARCHAR(100),
+    description TEXT,
+    quality_grade ENUM('grade_a', 'grade_b', 'grade_c', 'premium', 'organic', 'standard') NOT NULL DEFAULT 'standard',
+    unit VARCHAR(20) NOT NULL DEFAULT 'kg',
+    unit_price_lkr DECIMAL(10,2) NOT NULL,
+    minimum_order_quantity DECIMAL(10,2) DEFAULT 1,
+    maximum_order_quantity DECIMAL(10,2),
+    stock_quantity DECIMAL(12,2) DEFAULT 0,
+    stock_status ENUM('in_stock', 'limited_stock', 'out_of_stock', 'discontinued') DEFAULT 'in_stock',
+    harvest_date DATE,
+    expiry_date DATE,
+    organic_certified BOOLEAN DEFAULT FALSE,
+    featured BOOLEAN DEFAULT FALSE,
+    image_urls JSON,
+    storage_method VARCHAR(200),
+    delivery_options JSON,
+    delivery_charge_lkr DECIMAL(10,2) DEFAULT 0,
+    delivery_time VARCHAR(50),
+    certifications JSON,
+    tags JSON,
+    shelf_life_days INT,
+    weight_per_unit_kg DECIMAL(8,3),
+    status ENUM('active', 'inactive', 'draft', 'archived') DEFAULT 'active',
+    views_count INT DEFAULT 0,
+    inquiries_count INT DEFAULT 0,
+    sales_count INT DEFAULT 0,
+    total_revenue_lkr DECIMAL(15,2) DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    FOREIGN KEY (farmer_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (crop_id) REFERENCES crops(id) ON DELETE SET NULL,
+    FOREIGN KEY (harvest_id) REFERENCES harvests(id) ON DELETE SET NULL,
+    FOREIGN KEY (category_id) REFERENCES product_categories(id),
+    INDEX idx_farmer_id (farmer_id),
+    INDEX idx_crop_id (crop_id),
+    INDEX idx_harvest_id (harvest_id),
+    INDEX idx_category (category_id),
+    INDEX idx_quality_grade (quality_grade),
+    INDEX idx_stock_status (stock_status),
+    INDEX idx_featured (featured),
+    INDEX idx_status (status),
+    INDEX idx_organic (organic_certified),
+    INDEX idx_harvest_date (harvest_date),
+    INDEX idx_created_at (created_at)
+);
+
+-- ============================================================================
+-- PRODUCTION IMAGES TABLE (For product photos)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS production_images (
+    id VARCHAR(36) PRIMARY KEY,
+    production_id VARCHAR(36) NOT NULL,
+    image_url VARCHAR(500) NOT NULL,
+    image_type ENUM('main', 'gallery', 'thumbnail') DEFAULT 'gallery',
+    sort_order INT DEFAULT 0,
+    is_primary BOOLEAN DEFAULT FALSE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (production_id) REFERENCES farmer_production(id) ON DELETE CASCADE,
+    INDEX idx_production_id (production_id),
+    INDEX idx_sort_order (sort_order)
+);
+
+-- ============================================================================
+-- PRODUCTION BATCHES (For tracking different batches of same product)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS production_batches (
+    id VARCHAR(36) PRIMARY KEY,
+    production_id VARCHAR(36) NOT NULL,
+    batch_number VARCHAR(50) NOT NULL,
+    batch_quantity DECIMAL(12,2) NOT NULL,
+    batch_unit VARCHAR(20) NOT NULL,
+    production_date DATE NOT NULL,
+    expiry_date DATE,
+    quality_check_passed BOOLEAN DEFAULT FALSE,
+    notes TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (production_id) REFERENCES farmer_production(id) ON DELETE CASCADE,
+    UNIQUE KEY unique_batch_number (batch_number),
+    INDEX idx_production_id (production_id),
+    INDEX idx_batch_number (batch_number),
+    INDEX idx_production_date (production_date)
+);
+
+-- ============================================================================
+-- SAMPLE INSERT - Example farmer product entry
+-- ============================================================================
+
+-- Example of inserting a farmer's production entry:
+/*
+INSERT INTO farmer_production (
+    id,
+    farmer_id,
+    category_id,
+    product_name,
+    variety,
+    quality_grade,
+    unit,
+    unit_price_lkr,
+    stock_quantity,
+    stock_status,
+    harvest_date,
+    description,
+    status
+) VALUES (
+    UUID(),
+    'farmer-uuid-here',
+    1,  -- Vegetables category
+    'Carrots',
+    'Local Variety',
+    'grade_a',
+    'kg',
+    150.00,
+    50.00,
+    'in_stock',
+    '2024-12-15',
+    'Fresh organic carrots harvested this morning',
+    'active'
+);
+*/
+
+-- ============================================================================
+-- VIEWS FOR FARMER PRODUCTION DASHBOARD
+-- ============================================================================
+
+-- View: Farmer's All Productions
+CREATE OR REPLACE VIEW v_farmer_productions AS
+SELECT 
+    fp.id,
+    fp.product_name,
+    fp.variety,
+    fp.quality_grade,
+    fp.unit,
+    fp.unit_price_lkr,
+    fp.stock_quantity,
+    fp.stock_status,
+    fp.harvest_date,
+    fp.image_urls,
+    pc.name as category_name,
+    u.full_name as farmer_name,
+    u.farmer_id,
+    fp.sales_count,
+    fp.total_revenue_lkr,
+    fp.status,
+    fp.created_at
+FROM farmer_production fp
+LEFT JOIN product_categories pc ON fp.category_id = pc.id
+LEFT JOIN users u ON fp.farmer_id = u.id
+WHERE fp.status IN ('active', 'draft');
+
+-- View: Production Summary by Category
+CREATE OR REPLACE VIEW v_production_summary AS
+SELECT 
+    fp.farmer_id,
+    u.farmer_id as farmer_code,
+    u.full_name as farmer_name,
+    pc.name as category_name,
+    COUNT(fp.id) as product_count,
+    SUM(fp.stock_quantity) as total_stock,
+    SUM(fp.stock_quantity * fp.unit_price_lkr) as total_value,
+    COUNT(CASE WHEN fp.stock_status = 'in_stock' THEN 1 END) as in_stock_count,
+    COUNT(CASE WHEN fp.stock_status = 'limited_stock' THEN 1 END) as low_stock_count
+FROM farmer_production fp
+LEFT JOIN product_categories pc ON fp.category_id = pc.id
+LEFT JOIN users u ON fp.farmer_id = u.id
+GROUP BY fp.farmer_id, pc.id;
+
+-- ============================================================================
+-- SAMPLE DATA - Product Categories for Farmer Selection
+-- ============================================================================
+
+INSERT INTO product_categories (id, name, description, sort_order) VALUES
+(1, 'Vegetables', 'Fresh vegetables - carrots, cabbage, lettuce, tomatoes, etc.', 1),
+(2, 'Fruits', 'Seasonal fruits - mangoes, bananas, papayas, etc.', 2),
+(3, 'Rice & Grains', 'Rice varieties, millet, corn, and other grains', 3),
+(4, 'Spices', 'Chili, pepper, cinnamon, turmeric, etc.', 4),
+(5, 'Dairy & Eggs', 'Fresh milk, cheese, eggs from poultry', 5),
+(6, 'Herbs & Leaves', 'Mint, coriander, curry leaves, spinach, etc.', 6),
+(7, 'Root Crops', 'Potatoes, onions, garlic, ginger, etc.', 7),
+(8, 'Pulses', 'Beans, lentils, peas, and other legumes', 8),
+(9, 'Other', 'Other agricultural products', 99)
+ON DUPLICATE KEY UPDATE name = VALUES(name);
+
+-- ============================================================================
+-- COMPLETION MESSAGE
+-- ============================================================================
+
+-- Tables created for farmer production entry:
+-- 1. product_categories - Product organization/selection
+-- 2. farmer_production - Main production/product entry table
+-- 3. production_images - Product photo storage
+-- 4. production_batches - Batch tracking for products
+-- 
+-- Views created:
+-- 1. v_farmer_productions - All farmer products view
+-- 2. v_production_summary - Category-wise summary
+-- 
+-- Run this SQL to set up farmer production entry tables.

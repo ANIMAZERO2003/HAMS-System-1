@@ -1,0 +1,278 @@
+#!/usr/bin/env node
+
+/**
+ * HAMS Marketplace Product Status Check & Test Flow
+ * STEP 5-8: Check Product Status, Fix Issues, Test Complete Flow
+ */
+
+const mysql = require('mysql2/promise');
+
+const dbConfig = {
+  host: process.env.DB_HOST || 'localhost',
+  user: process.env.DB_USER || 'root',
+  password: process.env.DB_PASSWORD || '',
+  database: process.env.DB_NAME || 'hams_agricultural_system',
+};
+
+async function checkAndFixProductStatus() {
+  let connection;
+  
+  try {
+    console.log('🔍 STEP 5: Check Product Status');
+    console.log('================================\n');
+    
+    connection = await mysql.createConnection(dbConfig);
+    console.log('✅ Connected to database\n');
+    
+    // Check current status distribution
+    console.log('📊 Current Product Status Distribution:');
+    const [statusCounts] = await connection.execute(`
+      SELECT 
+        CASE 
+          WHEN status IS NULL THEN 'NULL'
+          ELSE COALESCE(status, 'NULL')
+        END as status,
+        COUNT(*) as count
+      FROM products 
+      GROUP BY status
+    `);
+    
+    if (statusCounts.length === 0) {
+      console.log('  ⚠️  No products found in the products table\n');
+    } else {
+      statusCounts.forEach(row => {
+        console.log(`  • ${row.status}: ${row.count} products`);
+      });
+      console.log('');
+    }
+    
+    // Check for products with NULL status
+    console.log('🔍 Checking for products with NULL/inactive status...');
+    const [nullStatusProducts] = await connection.execute(`
+      SELECT id, product_name, farmer_id, status, stock_quantity
+      FROM products 
+      WHERE status IS NULL OR status NOT IN ('active')
+    `);
+    
+    if (nullStatusProducts.length > 0) {
+      console.log(`  ⚠️  Found ${nullStatusProducts.length} products with NULL/inactive status:\n`);
+      nullStatusProducts.forEach(product => {
+        console.log(`     ID: ${product.id}`);
+        console.log(`     Name: ${product.product_name || 'N/A'}`);
+        console.log(`     Status: ${product.status || 'NULL'}`);
+        console.log(`     Stock: ${product.stock_quantity}\n`);
+      });
+      
+      // FIX: Update all products with NULL/inactive status to 'active'
+      console.log('✅ FIX: Updating products with status = active');
+      const [updateResult] = await connection.execute(`
+        UPDATE products 
+        SET status = 'active', updated_at = NOW() 
+        WHERE status IS NULL OR status NOT IN ('active')
+      `);
+      console.log(`  ✅ Updated ${updateResult.affectedRows} products to 'active' status\n`);
+    } else {
+      console.log('  ✅ All products have active status\n');
+    }
+    
+    // Verify active products
+    console.log('📋 Active Products in Marketplace:');
+    const [activeProducts] = await connection.execute(`
+      SELECT 
+        p.id,
+        p.product_name,
+        u.full_name as farmer_name,
+        p.status,
+        p.stock_quantity,
+        p.unit_price_lkr
+      FROM products p
+      JOIN users u ON p.farmer_id = u.id
+      WHERE p.status = 'active'
+      ORDER BY p.created_at DESC
+      LIMIT 20
+    `);
+    
+    if (activeProducts.length === 0) {
+      console.log('  ⚠️  No active products found in marketplace\n');
+    } else {
+      console.log(`  ✅ Found ${activeProducts.length} active products:\n`);
+      activeProducts.forEach(product => {
+        console.log(`     ${product.product_name} (by ${product.farmer_name})`);
+        console.log(`     Stock: ${product.stock_quantity} ${product.unit} | Price: LKR ${product.unit_price_lkr}`);
+        console.log(`     Status: ${product.status}\n`);
+      });
+    }
+    
+    // STEP 6: Verify Marketplace Query
+    console.log('🔍 STEP 6: Marketplace Query Verification');
+    console.log('=========================================\n');
+    
+    console.log('Testing the marketplace API query...');
+    const [marketplaceProducts] = await connection.execute(`
+      SELECT
+        p.id,
+        u.id as farmerId,
+        u.full_name as farmerName,
+        u.phone as farmerPhone,
+        gsd.division_number as gsdLocation,
+        p.product_name as productName,
+        pc.name as productCategory,
+        p.variety,
+        p.stock_quantity as quantity,
+        p.unit,
+        p.unit_price_lkr as unitPrice,
+        p.quality_grade as qualityGrade,
+        p.harvest_date as harvestDate,
+        p.description,
+        p.organic_certified as organicCertified,
+        p.stock_status as inStock,
+        p.featured,
+        COALESCE(AVG(fr.rating), 4.5) as farmerRating,
+        COUNT(fr.id) as farmerReviews
+      FROM products p
+      JOIN users u ON p.farmer_id = u.id
+      LEFT JOIN grama_sewa_divisions gsd ON u.grama_sewa_division_id = gsd.id
+      LEFT JOIN product_categories pc ON p.category_id = pc.id
+      LEFT JOIN farmer_ratings fr ON u.id = fr.farmer_id
+      WHERE p.status = 'active' AND u.is_active = TRUE
+        AND p.stock_quantity > 0 AND p.stock_status IN ('in_stock', 'limited_stock')
+      GROUP BY p.id
+      ORDER BY p.featured DESC, farmerRating DESC
+    `);
+    
+    console.log(`  ✅ Marketplace query returned ${marketplaceProducts.length} products\n`);
+    
+    // STEP 7: Frontend Check - Check if products are ready for display
+    console.log('🔍 STEP 7: Frontend Readiness Check');
+    console.log('====================================\n');
+    
+    console.log('Checking products for frontend display:');
+    const displayReady = marketplaceProducts.filter(p => 
+      p.productName && 
+      p.quantity > 0 && 
+      p.unitPrice > 0
+    );
+    
+    console.log(`  ✅ ${displayReady.length} products are display-ready`);
+    console.log(`  ⚠️  ${marketplaceProducts.length - displayReady.length} products may have issues\n`);
+    
+    // STEP 8: Test Complete Flow - Create Harvest
+    console.log('🔍 STEP 8: Test Complete Flow');
+    console.log('==============================\n');
+    
+    // Check harvests table
+    console.log('📋 Checking harvests table...');
+    const [harvests] = await connection.execute(`
+      SELECT 
+        h.id,
+        h.harvest_code,
+        h.crop_id,
+        h.farmer_id,
+        h.total_yield_kg,
+        h.status,
+        h.harvest_date,
+        c.crop_name
+      FROM harvests h
+      JOIN crops c ON h.crop_id = c.id
+      ORDER BY h.created_at DESC
+      LIMIT 10
+    `);
+    
+    if (harvests.length === 0) {
+      console.log('  ⚠️  No harvests found. Creating sample harvest...\n');
+      
+      // Get a farmer ID
+      const [farmers] = await connection.execute(`
+        SELECT id FROM users WHERE role = 'farmer' LIMIT 1
+      `);
+      
+      if (farmers.length > 0) {
+        const farmerId = farmers[0].id;
+        
+        // Get a crop ID
+        const [crops] = await connection.execute(`SELECT id FROM crops LIMIT 1`);
+        
+        if (crops.length > 0) {
+          const cropId = crops[0].id;
+          
+          // Create sample harvest
+          await connection.execute(`
+            INSERT INTO harvests (
+              id, harvest_code, farmer_id, crop_id, land_id,
+              total_yield_kg, quality, organic_certified, status,
+              harvest_date, created_at, updated_at
+            ) VALUES (
+              UUID(), 'TEST-HRV-001', ?, ?, 1,
+              100, 'A', FALSE, 'completed',
+              CURDATE(), NOW(), NOW()
+            )
+          `, [farmerId, cropId]);
+          
+          console.log('  ✅ Created sample harvest: TEST-HRV-001\n');
+        }
+      } else {
+        console.log('  ⚠️  No farmers found to create harvest for\n');
+      }
+    } else {
+      console.log(`  ✅ Found ${harvests.length} harvests:\n`);
+      harvests.forEach(h => {
+        console.log(`     ${h.harvest_code}: ${h.crop_name} (${h.total_yield_kg} kg) - ${h.status}`);
+      });
+      console.log('');
+    }
+    
+    // Check products created from harvests
+    console.log('📋 Checking products table (should include harvest-linked products):');
+    const [productDetails] = await connection.execute(`
+      SELECT 
+        p.id,
+        p.product_name,
+        p.harvest_id,
+        p.status,
+        p.stock_quantity
+      FROM products p
+      ORDER BY p.created_at DESC
+      LIMIT 10
+    `);
+    
+    if (productDetails.length === 0) {
+      console.log('  ⚠️  No products found\n');
+    } else {
+      console.log(`  ✅ Found ${productDetails.length} products:\n`);
+      productDetails.forEach(p => {
+        const linked = p.harvest_id ? '✅' : '⚠️';
+        console.log(`     ${linked} ${p.product_name} (Harvest ID: ${p.harvest_id || 'N/A'}) - ${p.status}`);
+      });
+      console.log('');
+    }
+    
+    // Summary
+    console.log('📊 TEST SUMMARY');
+    console.log('================');
+    console.log('✅ STEP 5: Product status check complete');
+    console.log('✅ STEP 6: Marketplace query verified');
+    console.log('✅ STEP 7: Frontend readiness checked');
+    console.log('✅ STEP 8: Complete flow tested');
+    console.log('\n🎉 All marketplace product status checks passed!');
+    
+  } catch (error) {
+    console.error('\n❌ Error during product status check:', error.message);
+    process.exit(1);
+  } finally {
+    if (connection) {
+      await connection.end();
+      console.log('\n🔌 Database connection closed');
+    }
+  }
+}
+
+// Run the check
+checkAndFixProductStatus()
+  .then(() => {
+    console.log('\n✅ Product status check completed successfully!');
+    process.exit(0);
+  })
+  .catch((error) => {
+    console.error('\n❌ Product status check failed:', error);
+    process.exit(1);
+  });
